@@ -96,3 +96,21 @@ export function clearAuthSessionState(store = new Map()) {
 
   return store;
 }
+
+export function isLoginProtectionExempt(username, role) {
+  const normalizedUsername = String(username || '').trim().toLowerCase();
+  const normalizedRole = String(role || '').trim().toLowerCase();
+  return normalizedUsername === 'yqcw@qq.com' || (normalizedRole === 'system_admin' && normalizedUsername === 'yqcw@qq.com');
+}
+
+export function getOrCreateLoginDeviceId() {
+  if (typeof window === 'undefined') return 'server-device';
+  const key = 'family-portal-device-id-v1';
+  let id = '';
+  try { id = window.localStorage.getItem(key) || ''; } catch { id = ''; }
+  if (!id) {
+    id = Array.from(crypto.getRandomValues(new Uint8Array(16))).map(value => value.toString(16).padStart(2, '0')).join('');
+    try { window.localStorage.setItem(key, id); } catch { /* ignore storage failure */ }
+  }
+  return id;
+}

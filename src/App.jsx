@@ -4,6 +4,8 @@ import {
   getSessionLockTimeoutMs,
   getTimePartsInTimeZone,
   isFilePickerBlurTarget,
+  isLoginProtectionExempt,
+  getOrCreateLoginDeviceId,
   isSessionIdleExpired,
   isWeekendInTimeZone,
   shouldLockForVisibilityChange,
@@ -463,8 +465,12 @@ function App() {
     return window.localStorage.getItem(AUTH_TOKEN_KEY) || '';
   });
   const [loginForm, setLoginForm] = useState({ username: '', password: '' });
+  const [currentUsername, setCurrentUsername] = useState('');
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
+  const [passwordMessage, setPasswordMessage] = useState('');
+  const [deviceWarning, setDeviceWarning] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
-  const [loginError, setLoginError] = useState('');
   const [sessionLockedMessage, setSessionLockedMessage] = useState('');
   const [members, setMembers] = useState([]);
   const [memberForm, setMemberForm] = useState({
@@ -544,11 +550,11 @@ function App() {
     filePickerGuardRef.current = true;
     window.setTimeout(() => {
       filePickerGuardRef.current = false;
-    }, 1200);
+    }, 8000);
   };
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !isLoggedIn) {
+    if (typeof window === 'undefined' || !isLoggedIn || isLoginProtectionExempt(currentUsername, role)) {
       return undefined;
     }
 
@@ -606,7 +612,7 @@ function App() {
       window.removeEventListener('blur', handleWindowBlur);
       window.clearInterval(idleTimer);
     };
-  }, [isLoggedIn]);
+  }, [isLoggedIn, role, currentUsername]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -686,7 +692,7 @@ function App() {
       const response = await fetch('/api/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login', username, password }),
+        body: JSON.stringify({ action: 'login', username, password, deviceId: getOrCreateLoginDeviceId() }),
       });
 
       let payload = null;
@@ -700,6 +706,7 @@ function App() {
         const fallbackRole = getLocalFallbackRole(username, password);
         if (fallbackRole) {
           setRole(fallbackRole);
+          setCurrentUsername(username);
           setAuthToken('');
           setIsLoggedIn(true);
           setActiveTab('home');
@@ -712,12 +719,17 @@ function App() {
       const nextRole = normalizeRole(payload.user?.role || 'member');
       setAuthToken(nextToken);
       setRole(nextRole);
+      setCurrentUsername(username);
+      setDeviceWarning(payload?.security?.shouldChangePassword
+        ? `检测到过去一周已有 ${payload.security.deviceCount} 台设备登录，请及时修改密码。`
+        : '');
       setIsLoggedIn(true);
       setActiveTab('home');
     } catch (error) {
       const fallbackRole = getLocalFallbackRole(username, password);
       if (fallbackRole) {
         setRole(fallbackRole);
+        setCurrentUsername(username);
         setAuthToken('');
         setIsLoggedIn(true);
         setActiveTab('home');
@@ -738,9 +750,34 @@ function App() {
     setShowQaPanel(false);
     setSessionLockedMessage('');
     setLoginForm({ username: '', password: '' });
+    setCurrentUsername('');
+    setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setPasswordPanelOpen(false);
+    setPasswordMessage('');
+    setDeviceWarning('');
     setLoginError('');
     setMembers([]);
     clearAuthSessionState();
+  };
+
+  const handleChangePassword = async () => {
+    const { currentPassword, newPassword, confirmPassword } = passwordForm;
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      setPasswordMessage('请填写完整密码信息。');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordMessage('两次输入的新密码不一致。');
+      return;
+    }
+    try {
+      setPasswordMessage('正在修改...');
+      await apiRequest('changePassword', { currentPassword, newPassword, confirmPassword });
+      setPasswordMessage('密码修改成功，请重新登录。');
+      window.setTimeout(handleLogout, 500);
+    } catch (error) {
+      setPasswordMessage(error.message || '修改密码失败。');
+    }
   };
 
   const getVisibleItems = (section) => {
@@ -1388,11 +1425,32 @@ function App() {
           <button type="button" className="ghost-btn" onClick={openComposerFromTop}>
             <Plus size={14} /> {t.addContent}
           </button>
+          {!isLoginProtectionExempt(currentUsername, role) && (
+            <button type="button" className="ghost-btn" onClick={() => setPasswordPanelOpen((open) => !open)}>修改密码</button>
+          )}
           <button type="button" className="ghost-btn" onClick={handleLogout}><LogOut size={14} /> {t.logout}</button>
         </div>
       </header>
 
       <main className="content-panel">
+        {(deviceWarning || passwordPanelOpen) && (
+          <section className="page-block" style={{ marginBottom: '14px', maxWidth: '720px' }}>
+            {deviceWarning && <div className="auth-error" style={{ marginBottom: '10px' }}>{deviceWarning}</div>}
+            {passwordPanelOpen && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
+                <label className="full"><span>当前密码</span><input type="password" value={passwordForm.currentPassword} onChange={(event) => setPasswordForm((current) => ({ ...current, currentPassword: event.target.value }))} /></label>
+                <label className="full"><span>新密码</span><input type="password" value={passwordForm.newPassword} onChange={(event) => setPasswordForm((current) => ({ ...current, newPassword: event.target.value }))} /></label>
+                <label className="full"><span>确认新密码</span><input type="password" value={passwordForm.confirmPassword} onChange={(event) => setPasswordForm((current) => ({ ...current, confirmPassword: event.target.value }))} /></label>
+                <div className="editor-actions" style={{ gridColumn: '1 / -1' }}>
+                  <button type="button" className="qa-submit-btn" onClick={handleChangePassword}>确认修改</button>
+                  <button type="button" className="qa-cancel-btn" onClick={() => setPasswordPanelOpen(false)}>取消</button>
+                </div>
+                {passwordMessage && <div className="auth-error" style={{ gridColumn: '1 / -1' }}>{passwordMessage}</div>}
+              </div>
+            )}
+          </section>
+        )}
+
         {activeTab === 'home' && (
           <section className="page-block home-page">
             <div className="home-grid">
@@ -1624,11 +1682,23 @@ function App() {
                     <>
                       <label className="full"><span>{t.labelTitle}</span><input value={adminDraft.title || ''} onChange={(event) => setAdminDraft((current) => ({ ...current, title: event.target.value }))} /></label>
                       <label className="full"><span>{t.type}</span>
-                        <select value={adminDraft.type || 'text'} onChange={(event) => setAdminDraft((current) => ({ ...current, type: event.target.value }))}>
-                          {adminSection === 'reading' && <><option value="text">文字</option><option value="story">故事</option><option value="website">网站</option></>}
-                          {adminSection === 'listening' && <option value="audio">音频</option>}
-                          {adminSection === 'album' && <option value="image">图片</option>}
-                          {adminSection === 'video' && <option value="video">视频</option>}
+                        <select value={adminDraft.section === 'game' ? 'game' : adminDraft.type || 'text'} onChange={(event) => {
+                          const nextType = event.target.value;
+                          const nextSection = getSectionForType(nextType);
+                          setAdminDraft((current) => ({
+                            ...getDefaultItemBySection(nextSection),
+                            ...current,
+                            section: nextSection,
+                            type: nextType,
+                            title: current.title || '',
+                            text: current.text || '',
+                            url: current.url || '',
+                            visible: current.visible !== false,
+                          }));
+                        }}>
+                          {composerTypeOptions.map((option) => (
+                            <option key={option.value} value={option.value}>{option.label[lang]}</option>
+                          ))}
                         </select>
                       </label>
                       <label className="full"><span>{t.text}</span><textarea rows={4} value={adminDraft.text || ''} onChange={(event) => setAdminDraft((current) => ({ ...current, text: event.target.value }))} /></label>
@@ -1943,13 +2013,8 @@ function App() {
                   )}
                 </>
               )}
-              <label className="full"><span>{t.status}</span>
-                <select value={composer.visible === false ? 'hidden' : 'visible'} onChange={(event) => setComposer((current) => ({ ...current, visible: event.target.value === 'visible' }))}>
-                  <option value="visible">{t.visibleLabel}</option>
-                  <option value="hidden">{t.hiddenLabel}</option>
-                </select>
-              </label>
             </div>
+
             <div className="editor-actions">
               <button type="button" className="qa-submit-btn" onClick={handleSaveComposer}>{t.save}</button>
               <button type="button" className="qa-cancel-btn" onClick={() => setComposerOpen(false)}>{t.cancel}</button>

@@ -108,7 +108,8 @@ export async function onRequestPost(context) {
         if (action === 'leaderboard') return getLeaderboard(db, session?.user || null, env.GAMES_KV);
         if (!session) return json({ success: false, error: '请先登录。' }, 401);
 
-        if (action === 'me') return json({ success: true, user: publicUser(session.user), settings: filterSensitiveSettings(await getSettings(db)) });
+        if (action === 'me') return json({ success: true, user: publicUser(session.user), settings: filterSensitiveSettings(await getSettings(db)), security: await getSecurityStatus(db, session.user) });
+        if (action === 'changePassword') return changeMyPassword(db, session.user, body);
         if (action === 'listMembers') return requireSystemAdmin(session, () => listMembers(db));
         if (action === 'saveMember') return requireSystemAdmin(session, () => saveMember(db, body));
         if (action === 'listInviteCodes') return requireAnyAdmin(session, () => listInviteCodes(db));
@@ -176,6 +177,14 @@ async function _initDb(db) {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             last_login_at TEXT DEFAULT ''
+        )`,
+        `CREATE TABLE IF NOT EXISTS login_devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            device_id TEXT NOT NULL,
+            first_login_at TEXT NOT NULL,
+            last_login_at TEXT NOT NULL,
+            UNIQUE(user_id, device_id)
         )`,
         `CREATE TABLE IF NOT EXISTS sessions (
             token TEXT PRIMARY KEY,
@@ -449,7 +458,14 @@ async function login(db, body) {
     const expires = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
     await db.prepare('INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(token, user.id, now.toISOString(), expires).run();
     await db.prepare('UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?').bind(now.toISOString(), now.toISOString(), user.id).run();
-    return json({ success: true, token, user: publicUser(user), settings: await getSettings(db) });
+    const deviceId = String(body.deviceId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+    if (deviceId) {
+        await db.prepare(`INSERT INTO login_devices (user_id, device_id, first_login_at, last_login_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id, device_id) DO UPDATE SET last_login_at = excluded.last_login_at`)
+            .bind(user.id, deviceId, now.toISOString(), now.toISOString()).run();
+    }
+    return json({ success: true, token, user: publicUser(user), settings: await getSettings(db), security: await getSecurityStatus(db, user) });
 }
 
 async function register(db, body, request) {
@@ -1069,4 +1085,33 @@ function json(data, status = 200) {
         status,
         headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8' }
     });
+}
+
+async function getSecurityStatus(db, user) {
+    const username = String(user.username || '').toLowerCase();
+    if (username === SYSTEM_ADMIN_USERNAME) return { shouldChangePassword: false, deviceCount: 1, exempt: true };
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const row = await db.prepare(`SELECT COUNT(*) AS count FROM login_devices
+        WHERE user_id = ? AND last_login_at >= ?`).bind(user.id, since).first();
+    const deviceCount = Number(row?.count || 0);
+    return { shouldChangePassword: deviceCount > 2, deviceCount, exempt: false };
+}
+
+async function changeMyPassword(db, user, body) {
+    const username = String(user.username || '').toLowerCase();
+    if (username === SYSTEM_ADMIN_USERNAME) return json({ success: false, error: '管理员账号无需登录保护，密码请联系系统管理。' }, 403);
+    const currentPassword = String(body.currentPassword || '').trim();
+    const newPassword = String(body.newPassword || '').trim();
+    const confirmPassword = String(body.confirmPassword || '').trim();
+    const storedPassword = String(user.password ?? user.password_hash ?? '');
+    if (!currentPassword || !newPassword || !confirmPassword) return json({ success: false, error: '请填写完整密码信息。' }, 400);
+    if (storedPassword !== currentPassword) return json({ success: false, error: '当前密码不正确。' }, 403);
+    if (newPassword.length < 4) return json({ success: false, error: '新密码至少 4 位。' }, 400);
+    if (newPassword !== confirmPassword) return json({ success: false, error: '两次输入的新密码不一致。' }, 400);
+    if (newPassword === currentPassword) return json({ success: false, error: '新密码不能与当前密码相同。' }, 400);
+    const now = new Date().toISOString();
+    await db.prepare('UPDATE users SET password = ?, password_hash = ?, updated_at = ? WHERE id = ?')
+        .bind(newPassword, newPassword, now, user.id).run();
+    await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
+    return json({ success: true, message: '密码修改成功，请重新登录。', security: { shouldChangePassword: false, deviceCount: 0, exempt: false } });
 }
