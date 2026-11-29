@@ -571,7 +571,6 @@ function App() {
       setLoginForm({ username: '', password: '' });
       clearAuthSessionState();
       setSessionLockedMessage(displayMessage);
-      setLoginError(displayMessage);
     };
 
     const handleVisibilityChange = () => {
@@ -679,14 +678,13 @@ function App() {
     const username = (loginForm.username || '').trim();
     const password = (loginForm.password || '').trim();
     if (!username || !password) {
-      setLoginError('请输入用户名和密码。');
+      setSessionLockedMessage('请输入用户名和密码。');
       return;
     }
 
     lastActivityRef.current = Date.now();
     setSessionLockedMessage('');
     setLoginLoading(true);
-    setLoginError('');
 
     try {
       const response = await fetch('/api/auth', {
@@ -733,10 +731,10 @@ function App() {
         setAuthToken('');
         setIsLoggedIn(true);
         setActiveTab('home');
-        setLoginError('');
+        setSessionLockedMessage('');
         return;
       }
-      setLoginError(error.message || '登录失败，请确认账号密码。');
+      setSessionLockedMessage(error.message || '登录失败，请确认账号密码。');
     } finally {
       setLoginLoading(false);
     }
@@ -755,7 +753,7 @@ function App() {
     setPasswordPanelOpen(false);
     setPasswordMessage('');
     setDeviceWarning('');
-    setLoginError('');
+    setLoginLoading(false);
     setMembers([]);
     clearAuthSessionState();
   };
@@ -1356,9 +1354,9 @@ function App() {
 
             <div className="auth-note">I miss you and am waiting for you!</div>
 
-            {(sessionLockedMessage || loginError) && (
+            {(sessionLockedMessage) && (
               <div className="auth-error" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', textAlign: 'center' }}>
-                <span>{sessionLockedMessage || loginError}</span>
+                <span>{sessionLockedMessage}</span>
               </div>
             )}
 
