@@ -117,7 +117,13 @@ export async function onRequestPost(context) {
       title: title || file.name,
       key,
       url: publicUrl || '',
-      type: file.type.startsWith('video/') ? 'video' : 'image',
+      type: file.type.startsWith('audio/')
+        ? 'audio'
+        : file.type.startsWith('video/')
+          ? 'video'
+          : file.type.startsWith('image/')
+            ? 'image'
+            : 'text',
       message: publicUrl ? 'Uploaded to Cloudflare R2 successfully.' : 'Uploaded, but no public URL has been configured yet.',
     });
   }

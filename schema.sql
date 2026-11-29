@@ -1,10 +1,14 @@
 CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT UNIQUE NOT NULL,
-  password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK(role IN ('father','daughter','admin')),
+  password TEXT NOT NULL DEFAULT '',
+  password_hash TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'member',
   display_name TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  points INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT '',
+  last_login_at TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS family_posts (
@@ -64,10 +68,10 @@ CREATE TABLE IF NOT EXISTS questions (
   FOREIGN KEY (answerer_id) REFERENCES users(id)
 );
 
-INSERT OR IGNORE INTO users (id, username, password_hash, role, display_name)
+INSERT OR IGNORE INTO users (username, password, password_hash, role, display_name)
 VALUES
-  ('admin-001', 'yqcw@qq.com', '123456', 'admin', '爸爸'),
-  ('user-yjh', 'yjh', '150113', 'daughter', 'yjh');
+  ('yqcw@qq.com', '123456', '123456', 'admin', '爸爸'),
+  ('yjh', '150113', '150113', 'daughter', 'yjh');
 
 CREATE INDEX IF NOT EXISTS idx_posts_created_at ON family_posts(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_comments_post_id ON comments(post_id);

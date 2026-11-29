@@ -281,7 +281,7 @@ async function _initDb(db) {
     await seedSettings(db);
 }
 
-// 把 KV 里已有的 mod-{builtinId} 覆盖版归属统一挂到 yjh@sivani.net,
+// 把 KV 里已有的 mod-{builtinId} 覆盖版归到 yjh@sivani.net,
 // 并把对应的推荐卡片写入 member_cards(推荐上限专供该账号,不占普通会员的 3 张位)。
 export async function migrateBuiltinOverridesToFeaturedOwner(db, kv) {
     if (!kv) return;
@@ -343,6 +343,7 @@ async function migrateDb(db) {
     const columns = new Set((info.results || []).map(row => row.name));
 
     const userMigrations = [
+        ['display_name', 'ALTER TABLE users ADD COLUMN display_name TEXT DEFAULT \'\''],
         ['password', 'ALTER TABLE users ADD COLUMN password TEXT DEFAULT \'\''],
         ['points', 'ALTER TABLE users ADD COLUMN points INTEGER NOT NULL DEFAULT 0'],
         ['updated_at', 'ALTER TABLE users ADD COLUMN updated_at TEXT DEFAULT \'\''],
@@ -356,8 +357,40 @@ async function migrateDb(db) {
             await db.prepare(sql).run();
             columns.add(columnName);
         } catch (error) {
-            // 某些旧表/字段已在之前的迁移中存在,忽略继续
+            // 某些旧表已存在字段时忽略继续。
         }
+    }
+
+    const tableRow = await db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").first();
+    const tableSql = String(tableRow?.sql || '');
+    if (/CHECK\s*\(\s*role|CHECK\s*\([^)]*role[^)]*\)/i.test(tableSql)) {
+        await db.prepare('DROP TABLE IF EXISTS users_new_role_compat').run();
+        await db.prepare(`CREATE TABLE users_new_role_compat (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            password TEXT NOT NULL DEFAULT '',
+            password_hash TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'member',
+            display_name TEXT NOT NULL DEFAULT '',
+            points INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            last_login_at TEXT DEFAULT ''
+        )`).run();
+        await db.prepare(`INSERT INTO users_new_role_compat
+            (id, username, password, password_hash, role, display_name, points, created_at, updated_at, last_login_at)
+            SELECT CAST(id AS TEXT), username,
+                COALESCE(NULLIF(password, ''), password_hash, ''),
+                COALESCE(NULLIF(password_hash, ''), password, ''),
+                CASE role WHEN 'father' THEN 'dad' WHEN 'system_admin' THEN 'admin' WHEN 'game_admin' THEN 'daughter' ELSE role END,
+                COALESCE(display_name, ''),
+                COALESCE(points, 0),
+                COALESCE(created_at, ''),
+                COALESCE(updated_at, created_at, ''),
+                COALESCE(last_login_at, '')
+            FROM users`).run();
+        await db.prepare('DROP TABLE users').run();
+        await db.prepare('ALTER TABLE users_new_role_compat RENAME TO users').run();
     }
 
     const passwordSyncSql = `
@@ -1030,7 +1063,11 @@ function sanitizeUsername(value) {
 }
 
 function sanitizeRole(value) {
-    return ['member', 'game_admin'].includes(String(value || '')) ? String(value) : 'member';
+    const role = String(value || '').trim();
+    if (role === 'system_admin' || role === 'admin') return 'admin';
+    if (role === 'game_admin' || role === 'daughter') return 'daughter';
+    if (role === 'father' || role === 'dad') return 'dad';
+    return 'member';
 }
 
 function sanitizeInviteCode(value) {
