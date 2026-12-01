@@ -499,6 +499,12 @@ function App() {
   const [lightboxMedia, setLightboxMedia] = useState(null);
   const [composer, setComposer] = useState({ section: 'reading', title: '', text: '', url: '', type: 'text', visible: true, href: './snake-game.html', visual: '🎮', accent: 'from-emerald-400 to-lime-300' });
   const [contentFilters, setContentFilters] = useState({ reading: 'all', listening: 'all', album: 'all', video: 'all', game: 'all' });
+  const [contentSort, setContentSort] = useState('unseen');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [contentPreferences, setContentPreferences] = useState([]);
+  const [contentNoteDraft, setContentNoteDraft] = useState({});
+  const [contentAnalytics, setContentAnalytics] = useState({ users: [], events: [], preferences: [], content: [] });
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [contentSections, setContentSections] = useState(() => {
     if (typeof window === 'undefined') return DEFAULT_CONTENT;
     try {
@@ -506,6 +512,7 @@ function App() {
       if (!stored) return DEFAULT_CONTENT;
       const parsed = JSON.parse(stored);
       const merged = { ...DEFAULT_CONTENT, ...parsed };
+      if (!Array.isArray(parsed.game) || parsed.game.length === 0) merged.game = defaultGameCatalog;
       return Object.fromEntries(
         Object.entries(merged).map(([section, list]) => [section, normalizeCollectionWithIds(section, list)])
       );
@@ -778,11 +785,58 @@ function App() {
     }
   };
 
+  const loadContentPreferences = async () => {
+    if (!isLoggedIn || !authToken) return;
+    try {
+      const result = await apiRequest('getContentPreferences', {});
+      setContentPreferences(result.preferences || []);
+    } catch (error) {
+      setContentPreferences([]);
+    }
+  };
+
+  const loadContentAnalytics = async () => {
+    if (!isAdmin || !authToken) return;
+    try {
+      setAnalyticsLoading(true);
+      const result = await apiRequest('contentAnalytics', {});
+      setContentAnalytics(result);
+    } catch (error) {
+      setContentAnalytics((current) => ({ ...current, users: [], events: [], preferences: [], content: [] }));
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  };
+
+  const saveContentPreference = async (section, item, favorite = null, note = null) => {
+    if (!isLoggedIn || !authToken) return;
+    const key = `${section}:${item.id}`;
+    const existing = contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id);
+    const nextFavorite = favorite === null ? Boolean(existing?.favorite) : favorite;
+    const nextNote = note === null ? String(existing?.note || '') : note;
+    await apiRequest('saveContentPreference', { section, itemId: item.id, favorite: nextFavorite, note: nextNote });
+    setContentPreferences((current) => {
+      const rest = current.filter((entry) => !(entry.section === section && entry.item_id === item.id));
+      return [{ section, item_id: item.id, favorite: nextFavorite ? 1 : 0, note: nextNote, updated_at: new Date().toISOString() }, ...rest];
+    });
+  };
+
+  const trackContentView = (section, item, durationMs = 0, completedRatio = 0, eventType = 'view') => {
+    if (!isLoggedIn || !authToken) return;
+    apiRequest('trackContent', {
+      section,
+      itemId: item.id,
+      itemTitle: item.title || item.id,
+      durationMs,
+      completedRatio,
+      eventType,
+    }).catch(() => {});
+  };
+
   const getVisibleItems = (section) => {
-    const items = sortByDateDesc(getVisibleContentItems(section, contentSections[section] || [], { isAdmin }));
+    let items = [...getVisibleContentItems(section, contentSections[section] || [], { isAdmin })];
     const filter = contentFilters[section] || 'all';
-    if (filter === 'all') return items;
-    return items.filter((item) => {
+    items = filter === 'all' ? items : items.filter((item) => {
       if (section === 'reading') {
         if (filter === 'website') return item.type === 'website';
         return item.type === filter || (item.type === 'text' && filter === 'text') || (item.type === 'story' && filter === 'story');
@@ -790,9 +844,22 @@ function App() {
       if (section === 'listening') return item.type === 'audio';
       if (section === 'album') return item.type === 'image';
       if (section === 'video') return item.type === 'video';
-      if (section === 'game') return true;
       return true;
     });
+
+    if (favoritesOnly) {
+      items = items.filter((item) => contentPreferences.some((entry) => entry.section === section && entry.item_id === item.id && Number(entry.favorite) === 1));
+    }
+
+    if (contentSort === 'unseen') {
+      const seenIds = new Set(contentPreferences.filter((entry) => entry.section === section).map((entry) => entry.item_id));
+      items.sort((a, b) => Number(seenIds.has(a.id)) - Number(seenIds.has(b.id)) || new Date(b.sortAt || 0).getTime() - new Date(a.sortAt || 0).getTime());
+    } else if (contentSort === 'oldest') {
+      items.sort((a, b) => new Date(a.sortAt || 0).getTime() - new Date(b.sortAt || 0).getTime());
+    } else {
+      items.sort((a, b) => new Date(b.sortAt || 0).getTime() - new Date(a.sortAt || 0).getTime());
+    }
+    return items;
   };
 
   const getTotalReads = (section) => (contentSections[section] || []).reduce((sum, item) => sum + Number(item.reads || 0), 0);
@@ -862,7 +929,7 @@ function App() {
       });
     }
     setComposerOpen(false);
-    setComposer({ section: targetSection, sourceSection: targetSection, title: '', text: '', url: '', type: 'text', visible: true, href: './snake-game.html', visual: '🎮', accent: 'from-emerald-400 to-lime-300', batchItems: [] });
+    setComposer({ section: targetSection, title: '', text: '', url: '', type: 'text', visible: true, href: './snake-game.html', visual: '🎮', accent: 'from-emerald-400 to-lime-300', batchItems: [] });
   };
 
   const openComposer = (section = 'reading', item = null) => {
@@ -1119,8 +1186,13 @@ function App() {
   };
 
   useEffect(() => {
+    if (isLoggedIn) loadContentPreferences();
+  }, [isLoggedIn, authToken, currentUsername]);
+
+  useEffect(() => {
     if (isLoggedIn && isAdmin) {
       loadMembers();
+      loadContentAnalytics();
     }
   }, [isLoggedIn, isAdmin, authToken]);
 
@@ -1195,6 +1267,14 @@ function App() {
                 {filter === 'all' ? t.filterAll : filter === 'text' ? t.filterText : filter === 'story' ? '故事' : filter === 'audio' ? t.filterAudio : filter === 'image' ? t.filterImage : filter === 'video' ? t.filterVideo : filter === 'website' ? '网站' : filter}
               </button>
             ))}
+            <select className="filter-btn" value={contentSort} onChange={(event) => setContentSort(event.target.value)}>
+              <option value="unseen">未看优先</option>
+              <option value="newest">发布时间降序</option>
+              <option value="oldest">发布时间升序</option>
+            </select>
+            <button type="button" className={favoritesOnly ? 'filter-btn active' : 'filter-btn'} onClick={() => setFavoritesOnly((current) => !current)}>
+              {favoritesOnly ? '★ 收藏内容' : '☆ 查看收藏'}
+            </button>
           </div>
         </div>
 
@@ -1256,7 +1336,13 @@ function App() {
                       <h4>{item.title}</h4>
                       {item.text && <p>{item.text}</p>}
                       <div className="content-card-actions">
-                        <button type="button" className="inline-action" onClick={() => { incrementReads(section, item); if (item.url) { window.open(item.url, '_blank', 'noopener,noreferrer'); } }}>{lang === 'zh' ? '阅读' : 'Open'}</button>
+                        <button type="button" className="inline-action" onClick={() => { incrementReads(section, item); trackContentView(section, item, 0, 0, 'open'); if (item.url) { window.open(item.url, '_blank', 'noopener,noreferrer'); } }}>{lang === 'zh' ? '阅读' : 'Open'}</button>
+                        {isLoggedIn && (
+                          <>
+                            <button type="button" className={contentPreferences.some((entry) => entry.section === section && entry.item_id === item.id && Number(entry.favorite) === 1) ? 'inline-action active' : 'inline-action'} onClick={() => { const existing = contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id); saveContentPreference(section, item, !Number(existing?.favorite || 0), existing?.note || ''); }}>收藏</button>
+                            <button type="button" className="inline-action" onClick={() => setContentNoteDraft((current) => ({ ...current, [`${section}:${item.id}`]: contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id)?.note || '' }))}>笔记</button>
+                          </>
+                        )}
                         {isAdmin && (
                           <>
                             <button type="button" className="inline-action" onClick={() => openComposer(section, item)}><Pencil size={14} /></button>
@@ -1268,6 +1354,15 @@ function App() {
                         )}
                       </div>
                     </div>
+                    {isLoggedIn && contentNoteDraft[`${section}:${item.id}`] !== undefined && (
+                      <div className="content-note-box">
+                        <textarea rows={3} value={contentNoteDraft[`${section}:${item.id}`] || ''} onChange={(event) => setContentNoteDraft((current) => ({ ...current, [`${section}:${item.id}`]: event.target.value }))} placeholder="添加备注文字..." />
+                        <button type="button" className="inline-action" onClick={() => {
+                          const existing = contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id);
+                          saveContentPreference(section, item, Boolean(existing?.favorite), contentNoteDraft[`${section}:${item.id}`] || '');
+                        }}>保存备注</button>
+                      </div>
+                    )}
                   </article>
                 ))}
               </div>
@@ -1285,9 +1380,18 @@ function App() {
                     {item.text && <p>{item.text}</p>}
                     <div className="content-card-actions">
                       {section !== 'game' ? (
-                        <button type="button" className="inline-action" onClick={() => { incrementReads(section, item); if (item.url) { window.open(item.url, '_blank', 'noopener,noreferrer'); } }}>{lang === 'zh' ? '阅读' : 'Open'}</button>
+                        <button type="button" className="inline-action" onClick={() => { const started = Date.now(); incrementReads(section, item); trackContentView(section, item, 0, 0, 'open'); if (item.url) { window.open(item.url, '_blank', 'noopener,noreferrer'); } }}>{lang === 'zh' ? '阅读' : 'Open'}</button>
                       ) : (
-                        <a href={item.href} target="_blank" rel="noreferrer" className="inline-action-link">{lang === 'zh' ? '进入游戏' : 'Play'}</a>
+                        <a href={item.href} target="_blank" rel="noreferrer" className="inline-action-link" onClick={() => trackContentView(section, item, 0, 0, 'play')}>{lang === 'zh' ? '进入游戏' : 'Play'}</a>
+                      )}
+                      {isLoggedIn && (
+                        <>
+                          <button type="button" className={contentPreferences.some((entry) => entry.section === section && entry.item_id === item.id && Number(entry.favorite) === 1) ? 'inline-action active' : 'inline-action'} onClick={() => {
+                            const existing = contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id);
+                            saveContentPreference(section, item, !Number(existing?.favorite || 0), existing?.note || '');
+                          }}>收藏</button>
+                          <button type="button" className="inline-action" onClick={() => setContentNoteDraft((current) => ({ ...current, [`${section}:${item.id}`]: contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id)?.note || '' }))}>笔记</button>
+                        </>
                       )}
                       {isAdmin && (
                         <>
@@ -1299,6 +1403,15 @@ function App() {
                         </>
                       )}
                     </div>
+                    {isLoggedIn && contentNoteDraft[`${section}:${item.id}`] !== undefined && (
+                      <div className="content-note-box">
+                        <textarea rows={3} value={contentNoteDraft[`${section}:${item.id}`] || ''} onChange={(event) => setContentNoteDraft((current) => ({ ...current, [`${section}:${item.id}`]: event.target.value }))} placeholder="添加备注文字..." />
+                        <button type="button" className="inline-action" onClick={() => {
+                          const existing = contentPreferences.find((entry) => entry.section === section && entry.item_id === item.id);
+                          saveContentPreference(section, item, Boolean(existing?.favorite), contentNoteDraft[`${section}:${item.id}`] || '');
+                        }}>保存备注</button>
+                      </div>
+                    )}
                   </div>
                 </article>
               ))}
@@ -1445,7 +1558,7 @@ function App() {
                 </div>
                 {passwordMessage && <div className="auth-error" style={{ gridColumn: '1 / -1' }}>{passwordMessage}</div>}
               </div>
-            )}
+ )}
           </section>
         )}
 
@@ -1792,6 +1905,57 @@ function App() {
                 <div className="admin-summary-box">
                   <strong>{adminStats.visible}</strong> {t.visible} · <strong>{adminStats.hidden}</strong> {t.hidden} · <strong>{adminStats.total}</strong> {t.reads}
                 </div>
+              </div>
+            </div>
+
+            <div className="analytics-panel">
+              <div className="section-toolbar compact">
+                <h4>浏览统计</h4>
+                <button type="button" className="section-editor" onClick={loadContentAnalytics} disabled={analyticsLoading}>{analyticsLoading ? '加载中...' : '刷新数据'}</button>
+              </div>
+
+              <div className="analytics-summary-grid">
+                <div><strong>{contentAnalytics.users.length}</strong><small>用户数</small></div>
+                <div><strong>{contentAnalytics.events.length}</strong><small>浏览事件</small></div>
+                <div><strong>{contentAnalytics.content.length}</strong><small>受访内容</small></div>
+                <div><strong>{contentAnalytics.preferences.length}</strong><small>收藏与备注记录</small></div>
+              </div>
+
+              <div className="analytics-table-wrap">
+                <h5>用户登录与浏览</h5>
+                {contentAnalytics.users.length === 0 ? <div className="empty-state">暂无统计数据</div> : (
+                  <table className="analytics-table">
+                    <thead><tr><th>用户</th><th>角色</th><th>最后登录</th><th>浏览次数</th><th>最后浏览时间</th></tr></thead>
+                    <tbody>{contentAnalytics.users.map((user) => {
+                      const userEvents = contentAnalytics.events.filter((event) => event.username === user.username);
+                      return <tr key={user.username}><td>{user.display_name || user.username}</td><td>{user.role}</td><td>{user.last_login_at ? new Date(user.last_login_at).toLocaleString() : '暂无'}</td><td>{userEvents.length}</td><td>{userEvents[0]?.created_at ? new Date(userEvents[0].created_at).toLocaleString() : '暂无'}</td></tr>;
+                    })}</tbody>
+                  </table>
+                )}
+              </div>
+
+              <div className="analytics-table-wrap">
+                <h5>内容访问详情</h5>
+                {contentAnalytics.content.length === 0 ? <div className="empty-state">暂无内容访问记录</div> : (
+                  <table className="analytics-table">
+                    <thead><tr><th>板块</th><th>内容</th><th>浏览次数</th><th>访问用户数</th><th>平均浏览时长</th><th>最高完成比例</th></tr></thead>
+                    <tbody>{contentAnalytics.content.map((row) => (
+                      <tr key={`${row.section}:${row.itemId}`}><td>{row.section}</td><td>{row.title}</td><td>{row.views}</td><td>{row.uniqueUsers}</td><td>{Math.round(row.avgDurationMs / 1000)} 秒</td><td>{Math.round(row.bestCompletedRatio * 100)}%</td></tr>
+                    ))}</tbody>
+                  </table>
+                )}
+              </div>
+
+              <div className="analytics-table-wrap">
+                <h5>收藏与备注</h5>
+                {contentAnalytics.preferences.length === 0 ? <div className="empty-state">暂无收藏或备注</div> : (
+                  <table className="analytics-table">
+                    <thead><tr><th>用户</th><th>板块</th><th>内容 ID</th><th>收藏</th><th>备注</th><th>更新时间</th></tr></thead>
+                    <tbody>{contentAnalytics.preferences.map((entry, index) => (
+                      <tr key={`${entry.username}:${entry.item_id}:${index}`}><td>{entry.display_name || entry.username}</td><td>{entry.section}</td><td>{entry.item_id}</td><td>{Number(entry.favorite) ? '是' : '否'}</td><td>{entry.note || '-'}</td><td>{entry.updated_at ? new Date(entry.updated_at).toLocaleString() : '-'}</td></tr>
+                    ))}</tbody>
+                  </table>
+                )}
               </div>
             </div>
           </section>

@@ -110,6 +110,10 @@ export async function onRequestPost(context) {
 
         if (action === 'me') return json({ success: true, user: publicUser(session.user), settings: filterSensitiveSettings(await getSettings(db)), security: await getSecurityStatus(db, session.user) });
         if (action === 'changePassword') return changeMyPassword(db, session.user, body);
+        if (action === 'trackContent') return trackContentEvent(db, session.user, body);
+        if (action === 'saveContentPreference') return saveContentPreference(db, session.user, body);
+        if (action === 'getContentPreferences') return getContentPreferences(db, session.user);
+        if (action === 'contentAnalytics') return requireSystemAdmin(session, () => getContentAnalytics(db));
         if (action === 'listMembers') return requireSystemAdmin(session, () => listMembers(db));
         if (action === 'saveMember') return requireSystemAdmin(session, () => saveMember(db, body));
         if (action === 'listInviteCodes') return requireAnyAdmin(session, () => listInviteCodes(db));
@@ -271,6 +275,27 @@ async function _initDb(db) {
             invite_code TEXT DEFAULT '',
             success INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
+        )`,
+        `CREATE TABLE IF NOT EXISTS content_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            section TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            item_title TEXT DEFAULT '',
+            event_type TEXT NOT NULL DEFAULT 'view',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            completed_ratio REAL NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        )`,
+        `CREATE TABLE IF NOT EXISTS content_preferences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            section TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            note TEXT DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(user_id, section, item_id)
         )`
     ];
     for (const sql of statements) await db.prepare(sql).run();
@@ -1151,4 +1176,82 @@ async function changeMyPassword(db, user, body) {
         .bind(newPassword, newPassword, now, user.id).run();
     await db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id).run();
     return json({ success: true, message: '密码修改成功，请重新登录。', security: { shouldChangePassword: false, deviceCount: 0, exempt: false } });
+}
+
+// 新增内容追踪事件
+async function trackContentEvent(db, user, body) {
+    const section = String(body.section || '').replace(/[^a-z]/g, '').slice(0, 20);
+    const itemId = String(body.itemId || '').slice(0, 200);
+    if (!section || !itemId) return json({ success: false, error: '缺少内容信息。' }, 400);
+    const durationMs = Math.max(0, Math.min(24 * 60 * 60 * 1000, Number(body.durationMs || 0)));
+    const ratio = Math.max(0, Math.min(1, Number(body.completedRatio || 0)));
+    const eventType = String(body.eventType || 'view').slice(0, 30);
+    const itemTitle = String(body.itemTitle || '').slice(0, 200);
+    const now = new Date().toISOString();
+    await db.prepare(`INSERT INTO content_events (user_id, section, item_id, item_title, event_type, duration_ms, completed_ratio, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(user.id, section, itemId, itemTitle, eventType, durationMs, ratio, now).run();
+    await db.prepare(`INSERT INTO content_preferences (user_id, section, item_id, favorite, note, updated_at)
+        VALUES (?, ?, ?, 0, '', ?)
+        ON CONFLICT(user_id, section, item_id) DO UPDATE SET updated_at = excluded.updated_at`)
+        .bind(user.id, section, itemId, now).run();
+    return json({ success: true });
+}
+
+async function saveContentPreference(db, user, body) {
+    const section = String(body.section || '').replace(/[^a-z]/g, '').slice(0, 20);
+    const itemId = String(body.itemId || '').slice(0, 200);
+    if (!section || !itemId) return json({ success: false, error: '缺少内容信息。' }, 400);
+    const favorite = body.favorite ? 1 : 0;
+    const note = String(body.note || '').slice(0, 2000);
+    const now = new Date().toISOString();
+    await db.prepare(`INSERT INTO content_preferences (user_id, section, item_id, favorite, note, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, section, item_id) DO UPDATE SET favorite = excluded.favorite, note = excluded.note, updated_at = excluded.updated_at`)
+        .bind(user.id, section, itemId, favorite, note, now).run();
+    return json({ success: true });
+}
+
+async function getContentPreferences(db, user) {
+    const result = await db.prepare(`SELECT section, item_id, favorite, note, updated_at
+        FROM content_preferences WHERE user_id = ? ORDER BY updated_at DESC`).bind(user.id).all();
+    return json({ success: true, preferences: result.results || [] });
+}
+
+async function getContentAnalytics(db) {
+    const users = await db.prepare(`SELECT id, username, display_name, role, last_login_at FROM users ORDER BY username`).all();
+    const events = await db.prepare(`SELECT ce.*, u.username, u.display_name
+        FROM content_events ce JOIN users u ON u.id = ce.user_id
+        ORDER BY ce.created_at DESC LIMIT 1000`).all();
+    const preferences = await db.prepare(`SELECT cp.*, u.username, u.display_name
+        FROM content_preferences cp JOIN users u ON u.id = cp.user_id
+        ORDER BY cp.updated_at DESC`).all();
+
+    const grouped = new Map();
+    for (const event of events.results || []) {
+        const key = `${event.section}:${event.item_id}`;
+        if (!grouped.has(key)) grouped.set(key, { section: event.section, itemId: event.item_id, title: event.item_title || event.item_id, views: 0, uniqueUsers: new Set(), totalDurationMs: 0, maxRatio: 0 });
+        const row = grouped.get(key);
+        row.views += 1;
+        row.uniqueUsers.add(event.user_id);
+        row.totalDurationMs += Number(event.duration_ms || 0);
+        row.maxRatio = Math.max(row.maxRatio, Number(event.completed_ratio || 0));
+    }
+
+    const content = [...grouped.values()].map((row) => ({
+        section: row.section,
+        itemId: row.itemId,
+        title: row.title,
+        views: row.views,
+        uniqueUsers: row.uniqueUsers.size,
+        avgDurationMs: row.views ? Math.round(row.totalDurationMs / row.views) : 0,
+        bestCompletedRatio: row.maxRatio,
+    }));
+
+    return json({
+        success: true,
+        users: users.results || [],
+        events: (events.results || []).slice(0, 500),
+        preferences: preferences.results || [],
+        content,
+    });
 }
