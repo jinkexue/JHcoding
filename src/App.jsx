@@ -46,13 +46,13 @@ const FAMILY_STATUS_TZ = {
 };
 
 const defaultGameCatalog = [
-  { id: 'game-snake', title: '贪吃蛇', href: './snake-game.html', accent: 'from-emerald-400 to-lime-300', visual: '🐍', visible: true, reads: 0, sortAt: new Date().toISOString() },
-  { id: 'game-whack-a-mole', title: '打地鼠', href: './whack-a-mole.html', accent: 'from-amber-400 to-yellow-300', visual: '🦔', visible: true, reads: 0, sortAt: new Date().toISOString() },
-  { id: 'game-go', title: '围棋对弈', href: './go-game.html', accent: 'from-slate-500 to-zinc-300', visual: '⚫', visible: true, reads: 0, sortAt: new Date().toISOString() },
-  { id: 'game-racing', title: '极速躲避赛车', href: './racing-game.html', accent: 'from-red-400 to-orange-300', visual: '🏎️', visible: true, reads: 0, sortAt: new Date().toISOString() },
-  { id: 'game-shooting', title: 'WASD射击', href: './shooting-game.html', accent: 'from-cyan-400 to-blue-300', visual: '🎯', visible: true, reads: 0, sortAt: new Date().toISOString() },
-  { id: 'game-campus', title: '校园求生', href: './campus-survival.html', accent: 'from-violet-400 to-fuchsia-300', visual: '🏫', visible: true, reads: 0, sortAt: new Date().toISOString() },
-  { id: 'game-rainbow-tetris', title: '七彩俄罗斯方块', href: './rainbow-tetris.html', accent: 'from-pink-400 to-purple-300', visual: '🌈', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-snake', title: '贪吃蛇', href: './snake-game.html', type: 'game', accent: 'from-emerald-400 to-lime-300', visual: '🐍', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-whack-a-mole', title: '打地鼠', href: './whack-a-mole.html', type: 'game', accent: 'from-amber-400 to-yellow-300', visual: '🦔', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-go', title: '围棋对弈', href: './go-game.html', type: 'game', accent: 'from-slate-500 to-zinc-300', visual: '⚫', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-racing', title: '极速躲避赛车', href: './racing-game.html', type: 'game', accent: 'from-red-400 to-orange-300', visual: '🏎️', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-shooting', title: 'WASD射击', href: './shooting-game.html', type: 'game', accent: 'from-cyan-400 to-blue-300', visual: '🎯', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-campus', title: '校园求生', href: './campus-survival.html', type: 'game', accent: 'from-violet-400 to-fuchsia-300', visual: '🏫', visible: true, reads: 0, sortAt: new Date().toISOString() },
+  { id: 'game-rainbow-tetris', title: '七彩俄罗斯方块', href: './rainbow-tetris.html', type: 'game', accent: 'from-pink-400 to-purple-300', visual: '🌈', visible: true, reads: 0, sortAt: new Date().toISOString() },
 ];
 
 const DEFAULT_CONTENT = {
@@ -235,6 +235,7 @@ function normalizeCollectionWithIds(section, items = []) {
   return (Array.isArray(items) ? items : []).map((item, index) => ({
     ...item,
     id: item?.id || `${section}-${index}-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    ...(section === 'game' ? { type: 'game' } : {}),
   }));
 }
 
@@ -365,7 +366,7 @@ function getDefaultItemBySection(section) {
   if (section === 'listening') return { ...base, type: 'audio', url: 'https://samplelib.com/lib/preview/mp3/sample-3s.mp3' };
   if (section === 'album') return { ...base, type: 'image', url: 'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?auto=format&fit=crop&w=1200&q=80' };
   if (section === 'video') return { ...base, type: 'video', url: 'https://www.bilibili.com/' };
-  if (section === 'game') return { id: '', title: '', href: './snake-game.html', visual: '🎮', accent: 'from-emerald-400 to-lime-300', visible: true, reads: 0, sortAt: new Date().toISOString() };
+  if (section === 'game') return { id: '', title: '', href: './snake-game.html', visual: '🎮', accent: 'from-emerald-400 to-lime-300', visible: true, reads: 0, sortAt: new Date().toISOString(), type: 'game' };
   return base;
 }
 
@@ -882,6 +883,7 @@ function App() {
       const gameItem = {
         ...base,
         id: composer.id || nextId,
+        type: 'game',
         href: composer.href || './snake-game.html',
         visual: composer.visual || '🎮',
         accent: composer.accent || 'from-emerald-400 to-lime-300',
@@ -1484,8 +1486,10 @@ function App() {
 
   return (
     <div className="app-shell">
+
       <div className="header-banner">
         <div className="family-status-row banner-status-row">
+
           <span className="status-pill">爸爸 {dadStatus.label}</span>
           <span className="status-pill">女儿 {daughterStatus.label}</span>
         </div>
@@ -1968,7 +1972,7 @@ function App() {
           <div className="qa-panel">
             <div className="qa-panel-header">
               <strong>{t.askAnswer}</strong>
-              <button type="button" onClick={() => setShowQaPanel(false)}>x</button>
+              <button type="button" onClick={() => setShowQaPanel(false)}>×</button>
             </div>
             <div className="qa-actions-row">
               {canManageWishAndQa && (
